@@ -351,7 +351,12 @@ export default function App() {
       pushTrace('quizGenerator', `generate(${res.source})`, performance.now() - t0);
 
       if (res.source === 'gemini') {
-        setStatus({ message: 'Missão criada com sucesso pela IA!', tone: 'success' });
+        setStatus({
+          message: res.notice
+            ? `Missão criada com sucesso pela IA! ${res.notice}`
+            : 'Missão criada com sucesso pela IA!',
+          tone: res.notice ? 'neutral' : 'success',
+        });
       } else {
         setStatus({
           message: res.fallbackReason
@@ -703,8 +708,10 @@ export default function App() {
         setMasteredCards([]);
         pushTrace('quizGenerator', `newFlashcards(${res.source})`, performance.now() - t0);
         setStatus({
-          message: `${nextCards.length} novos flashcards prontos para memorizar!`,
-          tone: 'success',
+          message: res.notice
+            ? `${nextCards.length} novos flashcards prontos para memorizar! ${res.notice}`
+            : `${nextCards.length} novos flashcards prontos para memorizar!`,
+          tone: res.notice ? 'neutral' : 'success',
         });
       }
     } finally {
@@ -759,7 +766,10 @@ export default function App() {
         setMascotEvent('thinking');
         setActiveTab('quiz');
         pushTrace('quizGenerator', `newQuiz(${res.source})`, performance.now() - t0);
-        setStatus({ message: 'Novo quiz criado com sucesso!', tone: 'success' });
+        setStatus({
+          message: res.notice ? `Novo quiz criado com sucesso! ${res.notice}` : 'Novo quiz criado com sucesso!',
+          tone: res.notice ? 'neutral' : 'success',
+        });
       }
     } finally {
       setIsGenerating(false);
