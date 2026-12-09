@@ -1,0 +1,6 @@
+{
+  "name": "PaiTutor",
+  "description": "Tutor de reforço escolar interativo com quiz dinâmico, escudo ortográfico, flashcards 3D, narração por voz e exportação RevisaQuiz.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
