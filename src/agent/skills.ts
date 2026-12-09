@@ -50,14 +50,16 @@ export const REGISTERED_SKILLS: SkillDescriptor[] = [
   {
     id: 'ingestion',
     name: 'Leitor de Materiais',
-    version: '1.0',
-    description: 'Lê imagens, DOCX, PDF, TXT e detecta Aluno, Ano e Matéria.',
+    version: '1.1',
+    description:
+      'Lê imagens, DOCX, PDF e TXT; comprime fotos e extrai o texto de PDFs grandes no navegador.',
   },
   {
     id: 'quizGenerator',
     name: 'Gerador Pedagógico',
-    version: '1.3',
-    description: 'Identifica a matéria e cria 10 questões (MC + dissertativas configuráveis) + 10 flashcards via Gemini.',
+    version: '1.4',
+    description:
+      'Identifica a matéria e cria 10 questões (MC + dissertativas configuráveis) + 10 flashcards via Gemini.',
   },
   {
     id: 'essayGrader',
@@ -163,6 +165,93 @@ export function buildMascotState(
   };
 }
 
+// --- Envio enxuto: evita HTTP 413 no proxy do AI Studio --------------------
+// O servidor aceita JSON de até 25 MB, mas o proxy do AI Studio corta bem
+// antes disso. Por isso o app reduz o anexo no navegador antes de enviar:
+// fotos são comprimidas, PDFs grandes viram texto extraído e, antes de cada
+// envio, o tamanho do corpo é estimado e o base64 excedente é cortado.
+const MAX_IMAGE_LONGEST_SIDE_PX = 1600;
+const JPEG_QUALITY = 0.82;
+const PDF_TEXT_EXTRACTION_BASE64_THRESHOLD = 1_500_000; // ~1,5 MB de base64
+const MAX_STUDY_PACK_PAYLOAD_BYTES = 4 * 1024 * 1024; // ~4 MB
+const MIN_USEFUL_EXTRACTED_TEXT_CHARS = 40;
+
+function readBlobAsDataURL(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Falha ao carregar imagem.'));
+    };
+    img.src = url;
+  });
+}
+
+// Comprime a foto no navegador: reduz o maior lado para 1600 px e re-codifica
+// como JPEG 0.82. Devolve null quando não dá para comprimir (o original é
+// mantido). Uma foto de 12 MP do celular cai para bem menos de 1 MB.
+async function compressImageFile(file: File): Promise<{ blob: Blob; dataUrl: string } | null> {
+  try {
+    const img = await loadImageElement(file);
+    const longest = Math.max(img.naturalWidth, img.naturalHeight);
+    if (longest <= 0) return null;
+    const scale = longest > MAX_IMAGE_LONGEST_SIDE_PX ? MAX_IMAGE_LONGEST_SIDE_PX / longest : 1;
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY),
+    );
+    if (!blob) return null;
+    return { blob, dataUrl: await readBlobAsDataURL(blob) };
+  } catch (err) {
+    console.warn('Aviso compressão de imagem:', err);
+    return null;
+  }
+}
+
+// Extrai o texto de um PDF no navegador (pdf.js, carregado sob demanda).
+// Devolve '' quando o PDF não tem camada de texto (ex.: escaneado) ou falha.
+async function extractTextFromPdf(arrayBuffer: ArrayBuffer): Promise<string> {
+  try {
+    const pdfjs = await import('pdfjs-dist');
+    const workerModule = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+    pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
+    const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
+    const pdf = await loadingTask.promise;
+    const pages: string[] = [];
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
+      pages.push(content.items.map((item) => ('str' in item ? item.str : '')).join(' '));
+    }
+    await loadingTask.destroy();
+    return sanitizeReadableText(pages.join('\n'));
+  } catch (err) {
+    console.warn('Aviso extração de PDF:', err);
+    return '';
+  }
+}
+
 export async function runIngestionSkill(
   files: File[],
   pastedText: string,
@@ -196,25 +285,51 @@ export async function runIngestionSkill(
       continue;
     }
 
-    const dataUrl = await readFileAsDataURL(file);
-    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+    // Fotos: comprime no navegador antes de codificar (evita HTTP 413).
+    // GIF animado e SVG não são comprimidos para não perder animação/vetor.
+    const isCompressibleImage =
+      isImage && !/\.gif$/i.test(lowerName) && file.type !== 'image/svg+xml';
+    let effectiveFile: File | Blob = file;
+    let effectiveMimeType = file.type;
+    let effectiveSize = file.size;
+    if (isCompressibleImage) {
+      const compressed = await compressImageFile(file);
+      if (compressed && compressed.blob.size < file.size) {
+        effectiveFile = compressed.blob;
+        effectiveMimeType = 'image/jpeg';
+        effectiveSize = compressed.blob.size;
+      }
+    }
+
+    const dataUrl = await readFileAsDataURL(effectiveFile);
+    let base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
     let extractedText = '';
 
     if (isTextLike) {
       extractedText = sanitizeReadableText(await readFileAsText(file));
     } else if (isDocx) {
       extractedText = sanitizeReadableText(await extractTextFromDocx(await readFileAsArrayBuffer(file)));
+    } else if (isPdf && base64Data.length > PDF_TEXT_EXTRACTION_BASE64_THRESHOLD) {
+      // PDF grande: extrai o texto no navegador e dispensa o base64, que
+      // estouraria o limite do proxy. Se não houver texto (ex.: escaneado),
+      // mantém o base64 e a guarda de envio decide o que fazer.
+      const pdfText = await extractTextFromPdf(await readFileAsArrayBuffer(file));
+      if (pdfText.trim().length >= MIN_USEFUL_EXTRACTED_TEXT_CHARS) {
+        extractedText = pdfText;
+        base64Data = '';
+      }
     }
-    // PDFs e imagens são enviados diretamente via inlineData para leitura nativa pelo Gemini,
-    // evitando extração binária com caracteres corrompidos no navegador.
+    // PDFs pequenos e imagens são enviados diretamente via inlineData para
+    // leitura nativa pelo Gemini.
 
     combinedHints += `\n${file.name}\n${extractedText}`;
 
     newAttachments.push({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: file.name,
-      size: file.size,
-      mimeType: file.type || (isPdf ? 'application/pdf' : isImage ? 'image/png' : 'text/plain'),
+      size: effectiveSize,
+      mimeType:
+        effectiveMimeType || (isPdf ? 'application/pdf' : isImage ? 'image/png' : 'text/plain'),
       category: isImage ? 'image' : 'document',
       previewUrl: isImage ? dataUrl : '',
       base64Data,
@@ -238,7 +353,12 @@ export async function runQuizGeneratorSkill(params: {
   mode?: 'full' | 'flashcards_only' | 'quiz_only';
   mcCount?: number;
   avoidTopics?: string[];
-}): Promise<{ pack: StudyPack | null; source: 'gemini' | 'local'; fallbackReason: string }> {
+}): Promise<{
+  pack: StudyPack | null;
+  source: 'gemini' | 'local';
+  fallbackReason: string;
+  notice?: string;
+}> {
   const mode = params.mode || 'full';
   const mcCount = Math.max(0, Math.min(10, Math.round(params.mcCount ?? 7)));
   const cleanText = sanitizeReadableText(params.text || '').trim();
@@ -246,24 +366,92 @@ export async function runQuizGeneratorSkill(params: {
     (a) => a.category === 'image' || a.mimeType === 'application/pdf' || a.name.toLowerCase().endsWith('.pdf'),
   );
 
+  // Texto efetivo: o texto colado mais o texto extraído dos anexos cujo
+  // base64 for cortado pela guarda de tamanho, para a IA não perder o
+  // conteúdo mesmo que o usuário tenha apagado o texto da tela.
+  let effectiveText = cleanText;
+  const payloadAttachments = params.attachments.map((a) => ({
+    name: a.name,
+    mimeType: a.mimeType,
+    base64Data: a.base64Data,
+    category: a.category,
+    extractedText: a.extractedText || '',
+  }));
+
+  const buildPayload = () => ({
+    text: effectiveText,
+    attachments: payloadAttachments.map(({ mimeType, base64Data, category }) => ({
+      mimeType,
+      base64Data,
+      category,
+    })),
+    student: params.student,
+    systemInstruction: params.systemInstruction,
+    model: params.model,
+    mode,
+    mcCount,
+    avoidTopics: params.avoidTopics || [],
+  });
+
+  // Guarda de tamanho: nunca envia uma requisição que certamente voltaria
+  // HTTP 413. Corta o base64 dos maiores anexos primeiro, mantendo o texto
+  // extraído deles, e avisa o usuário em português.
+  let notice = '';
+  let body = JSON.stringify(buildPayload());
+  if (body.length > MAX_STUDY_PACK_PAYLOAD_BYTES) {
+    const withBase64 = payloadAttachments
+      .filter((a) => a.base64Data)
+      .sort((x, y) => y.base64Data.length - x.base64Data.length);
+    const sentAsTextOnly: string[] = [];
+    const droppedWithoutText: string[] = [];
+    for (const att of withBase64) {
+      if (body.length <= MAX_STUDY_PACK_PAYLOAD_BYTES) break;
+      if (att.extractedText.trim()) {
+        effectiveText += `\n[Arquivo: ${att.name}]\n${att.extractedText.trim()}`;
+        sentAsTextOnly.push(att.name);
+      } else {
+        droppedWithoutText.push(att.name);
+      }
+      att.base64Data = '';
+      body = JSON.stringify(buildPayload());
+    }
+    const notes: string[] = [];
+    if (sentAsTextOnly.length > 0) {
+      notes.push(`${sentAsTextOnly.map((n) => `"${n}"`).join(', ')} enviado(s) só como texto extraído`);
+    }
+    if (droppedWithoutText.length > 0) {
+      notes.push(
+        `${droppedWithoutText.map((n) => `"${n}"`).join(', ')} não enviado(s) — grande(s) demais e sem texto extraído`,
+      );
+    }
+    notice = `Para não estourar o limite de envio: ${notes.join('; ')}. Comprima o arquivo ou cole o texto dele diretamente.`;
+  }
+
+  const hasUsableText = effectiveText.trim().length >= MIN_USEFUL_EXTRACTED_TEXT_CHARS;
+  const hasInlineData = payloadAttachments.some((a) => a.base64Data);
+  if (!hasUsableText && !hasInlineData) {
+    return {
+      pack: null,
+      source: 'local',
+      fallbackReason:
+        notice ||
+        'Não foi possível ler o anexo pela IA (arquivo grande demais para enviar). Comprima o arquivo ou cole o texto dele diretamente.',
+    };
+  }
+  if (body.length > MAX_STUDY_PACK_PAYLOAD_BYTES) {
+    return {
+      pack: null,
+      source: 'local',
+      fallbackReason:
+        'O material é grande demais para enviar à IA. Cole um trecho menor do texto ou divida o material em partes.',
+    };
+  }
+
   try {
     const response = await fetch('/api/gemini/study-pack', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: cleanText,
-        attachments: params.attachments.map((a) => ({
-          mimeType: a.mimeType,
-          base64Data: a.base64Data,
-          category: a.category,
-        })),
-        student: params.student,
-        systemInstruction: params.systemInstruction,
-        model: params.model,
-        mode,
-        mcCount,
-        avoidTopics: params.avoidTopics || [],
-      }),
+      body,
     });
 
     const data = await response.json().catch(() => ({}));
@@ -272,11 +460,12 @@ export async function runQuizGeneratorSkill(params: {
         pack: data.pack as StudyPack,
         source: 'gemini',
         fallbackReason: '',
+        notice: notice || undefined,
       };
     }
 
     const reason = data?.message || `Erro HTTP ${response.status}`;
-    if (hasVisualOrPdfAttachments && cleanText.length < 40) {
+    if (hasVisualOrPdfAttachments && !hasUsableText) {
       return {
         pack: null,
         source: 'local',
@@ -285,13 +474,14 @@ export async function runQuizGeneratorSkill(params: {
     }
 
     return {
-      pack: buildFallbackStudyPack(cleanText, params.student.subject, mcCount),
+      pack: buildFallbackStudyPack(effectiveText, params.student.subject, mcCount),
       source: 'local',
       fallbackReason: reason,
+      notice: notice || undefined,
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'Falha de conexão com o servidor.';
-    if (hasVisualOrPdfAttachments && cleanText.length < 40) {
+    if (hasVisualOrPdfAttachments && !hasUsableText) {
       return {
         pack: null,
         source: 'local',
@@ -299,9 +489,10 @@ export async function runQuizGeneratorSkill(params: {
       };
     }
     return {
-      pack: buildFallbackStudyPack(cleanText, params.student.subject, mcCount),
+      pack: buildFallbackStudyPack(effectiveText, params.student.subject, mcCount),
       source: 'local',
       fallbackReason: reason,
+      notice: notice || undefined,
     };
   }
 }
