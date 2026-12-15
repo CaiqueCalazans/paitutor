@@ -325,7 +325,7 @@ export default function App() {
     setIsGenerating(true);
     setStatus({
       message:
-        geminiConfigured === false
+        geminiConfigured === false && !isBackendConfigured() && !getStoredGeminiApiKey()
           ? 'Preparando missão no modo local...'
           : 'A Coruja Cori está criando 10 questões e 10 flashcards...',
       tone: 'loading',
