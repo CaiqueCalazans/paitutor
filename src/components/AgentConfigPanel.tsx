@@ -12,6 +12,10 @@ interface AgentConfigPanelProps {
   directKeySaved: boolean;
   onSaveDirectKey: (key: string) => void;
   onClearDirectKey: () => void;
+  backendConfigured: boolean;
+  accessCodeSaved: boolean;
+  onSaveAccessCode: (code: string) => void;
+  onClearAccessCode: () => void;
   systemPrompt: string;
   onChangeSystemPrompt: (value: string) => void;
   onResetSystemPrompt: () => void;
@@ -37,6 +41,10 @@ export function AgentConfigPanel({
   directKeySaved,
   onSaveDirectKey,
   onClearDirectKey,
+  backendConfigured,
+  accessCodeSaved,
+  onSaveAccessCode,
+  onClearAccessCode,
   systemPrompt,
   onChangeSystemPrompt,
   onResetSystemPrompt,
@@ -53,6 +61,7 @@ export function AgentConfigPanel({
   onClearTrace,
 }: AgentConfigPanelProps) {
   const [keyDraft, setKeyDraft] = useState('');
+  const [codeDraft, setCodeDraft] = useState('');
   if (!isOpen) return null;
 
   return (
@@ -72,6 +81,8 @@ export function AgentConfigPanel({
             <span className={!directKeySaved && geminiConfigured === false ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
               {directKeySaved
                 ? 'Modo direto ativo neste aparelho'
+                : backendConfigured
+                  ? 'Backend do PaiTutor ativo — sem chave neste aparelho'
                 : geminiConfigured === null
                   ? 'Verificando conexão...'
                   : geminiConfigured
@@ -245,6 +256,51 @@ export function AgentConfigPanel({
           . Em cada aparelho novo, salve a chave uma vez.
         </p>
       </div>
+
+      {/* Código de acesso da família (só com backend ligado) */}
+      {backendConfigured && (
+        <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
+          <label htmlFor="paitutorAccessCode" className="block text-xs font-bold text-slate-700">
+            Código de acesso da família
+          </label>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              id="paitutorAccessCode"
+              type="password"
+              autoComplete="off"
+              value={codeDraft}
+              onChange={(e) => setCodeDraft(e.target.value)}
+              placeholder={accessCodeSaved ? 'Código já salvo neste aparelho — digite outro para trocar' : 'Digite o código de acesso'}
+              className="flex-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!codeDraft.trim()}
+              onClick={() => {
+                onSaveAccessCode(codeDraft);
+                setCodeDraft('');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Salvar código neste aparelho
+            </button>
+            {accessCodeSaved && (
+              <button
+                type="button"
+                onClick={onClearAccessCode}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remover código
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Com o backend ligado, ninguém precisa de chave Gemini própria. Se o responsável
+            protegeu o backend com um código, salve ele aqui uma vez neste aparelho.
+          </p>
+        </div>
+      )}
 
       {/* Instruções Pedagógicas */}
       <div className="space-y-1.5">
