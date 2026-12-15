@@ -1,11 +1,10 @@
 // --- Backend hospedado do PaiTutor -----------------------------------------
-// Quando o Worker (pasta worker/) estiver publicado, cole aqui o endereço
-// dele, sem barra no final — ex.: 'https://paitutor-api.SEU-USUARIO.workers.dev'.
+// Worker publicado no Cloudflare (pasta worker/, integração Git).
 // Com o endereço preenchido, o site usa o backend por padrão e ninguém
 // precisa de chave Gemini própria: a chave fica como segredo no servidor.
 // Vazio = backend desligado (vale o modo direto com chave no aparelho e,
 // no AI Studio, o servidor da aplicação).
-export const PAITUTOR_BACKEND_URL = '';
+export const PAITUTOR_BACKEND_URL = 'https://paitutor-api.carlos-calazans.workers.dev';
 
 export const ACCESS_CODE_STORAGE_KEY = 'paitutor_access_code';
 
