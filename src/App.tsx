@@ -10,6 +10,11 @@ import {
   runQuizGeneratorSkill,
   speakText,
 } from './agent/skills';
+import {
+  clearStoredGeminiApiKey,
+  getStoredGeminiApiKey,
+  setStoredGeminiApiKey,
+} from './agent/geminiDirect';
 import { AgentConfigPanel } from './components/AgentConfigPanel';
 import { FlashcardsStage } from './components/FlashcardsStage';
 import { HeaderBar } from './components/HeaderBar';
@@ -61,6 +66,9 @@ export default function App() {
   const confettiCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
+  const [directKeySaved, setDirectKeySaved] = useState<boolean>(
+    () => getStoredGeminiApiKey().length > 0,
+  );
   const [geminiModel, setGeminiModel] = useState<GeminiModelId>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.geminiModel);
     return saved === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
@@ -140,15 +148,20 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isGradingEssay, setIsGradingEssay] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
-  const [status, setStatus] = useState<StatusFeedback>({
-    message: 'Anexe fotos, documentos ou cole o conteúdo acima para iniciar a missão!',
+  const [status, setStatus] = useState<StatusFeedback>(() => ({
+    message:
+      getStoredGeminiApiKey().length === 0 &&
+      typeof window !== 'undefined' &&
+      window.location.hostname.endsWith('github.io')
+        ? 'Para os anexos funcionarem neste endereço, abra o Painel do Agente e salve sua chave Gemini (modo direto, só neste aparelho). Depois anexe o material e inicie a missão!'
+        : 'Anexe fotos, documentos ou cole o conteúdo acima para iniciar a missão!',
     tone: 'neutral',
-  });
+  }));
   const [trace, setTrace] = useState<AgentTraceEntry[]>([]);
 
   useEffect(() => {
     fetch('/api/health')
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => {
         setGeminiConfigured(Boolean(data?.geminiConfigured));
       })
@@ -836,6 +849,27 @@ export default function App() {
             localStorage.setItem(STORAGE_KEYS.geminiModel, m);
           }}
           geminiConfigured={geminiConfigured}
+          directKeySaved={directKeySaved}
+          onSaveDirectKey={(key) => {
+            setStoredGeminiApiKey(key);
+            setDirectKeySaved(getStoredGeminiApiKey().length > 0);
+            setStatus({
+              message:
+                'Chave Gemini salva neste aparelho. Modo direto ativo: já pode anexar documentos e iniciar a missão!',
+              tone: 'success',
+            });
+            pushTrace('quizGenerator', 'saveDirectKey', 2);
+          }}
+          onClearDirectKey={() => {
+            clearStoredGeminiApiKey();
+            setDirectKeySaved(false);
+            setStatus({
+              message:
+                'Chave Gemini removida deste aparelho. Sem servidor neste endereço, os anexos voltam a depender do AI Studio.',
+              tone: 'neutral',
+            });
+            pushTrace('quizGenerator', 'clearDirectKey', 2);
+          }}
           systemPrompt={systemPrompt}
           onChangeSystemPrompt={(val) => {
             setSystemPrompt(val);
