@@ -24,6 +24,11 @@ import {
   CELEBRATION_MESSAGES,
   evaluateEssayLocally,
 } from '../utils/localFallbacks';
+import {
+  generateStudyPackDirect,
+  getStoredGeminiApiKey,
+  gradeEssayDirect,
+} from './geminiDirect';
 
 export const DEFAULT_GEM_PROMPT = `Você é a Coruja Cori do PaiTutor, um tutor escolar alegre, paciente e incentivador para alunos do Ensino Fundamental (6 a 14 anos), especialmente Sarah, Érica, Elisa e Isaac.
 Regras obrigatórias:
@@ -57,9 +62,9 @@ export const REGISTERED_SKILLS: SkillDescriptor[] = [
   {
     id: 'quizGenerator',
     name: 'Gerador Pedagógico',
-    version: '1.4',
+    version: '1.5',
     description:
-      'Identifica a matéria e cria 10 questões (MC + dissertativas configuráveis) + 10 flashcards via Gemini.',
+      'Identifica a matéria e cria 10 questões (MC + dissertativas configuráveis) + 10 flashcards via Gemini (servidor ou modo direto com a chave salva neste aparelho).',
   },
   {
     id: 'essayGrader',
@@ -447,6 +452,31 @@ export async function runQuizGeneratorSkill(params: {
     };
   }
 
+  // Dois caminhos até o Gemini:
+  // 1) Modo direto — chave salva neste aparelho (Painel do Agente). É o
+  //    caminho que funciona no GitHub Pages, onde não há servidor /api.
+  // 2) Servidor da aplicação (/api/gemini/study-pack) — caminho do AI Studio.
+  // Com chave salva, tenta o direto primeiro; se falhar, ainda tenta o
+  // servidor antes de desistir, e o erro mostrado é o do modo direto.
+  const directApiKey = getStoredGeminiApiKey();
+  let directError = '';
+
+  if (directApiKey) {
+    try {
+      const pack = await generateStudyPackDirect(directApiKey, buildPayload());
+      return {
+        pack,
+        source: 'gemini',
+        fallbackReason: '',
+        notice: notice || undefined,
+      };
+    } catch (err) {
+      directError = err instanceof Error ? err.message : 'Falha ao falar direto com o Gemini.';
+      console.warn('Modo direto Gemini falhou, tentando o servidor:', err);
+    }
+  }
+
+  let reason = directError;
   try {
     const response = await fetch('/api/gemini/study-pack', {
       method: 'POST',
@@ -463,38 +493,33 @@ export async function runQuizGeneratorSkill(params: {
         notice: notice || undefined,
       };
     }
-
-    const reason = data?.message || `Erro HTTP ${response.status}`;
-    if (hasVisualOrPdfAttachments && !hasUsableText) {
-      return {
-        pack: null,
-        source: 'local',
-        fallbackReason: `Não foi possível ler o anexo pela IA (${reason}). Verifique a conexão ou tente novamente.`,
-      };
+    if (!reason) {
+      reason =
+        data?.message ||
+        (response.status === 405 || response.status === 404
+          ? 'Este endereço não tem servidor do PaiTutor. Abra o Painel do Agente e salve sua chave Gemini para ativar o modo direto neste aparelho.'
+          : `Erro HTTP ${response.status}`);
     }
-
-    return {
-      pack: buildFallbackStudyPack(effectiveText, params.student.subject, mcCount),
-      source: 'local',
-      fallbackReason: reason,
-      notice: notice || undefined,
-    };
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Falha de conexão com o servidor.';
-    if (hasVisualOrPdfAttachments && !hasUsableText) {
-      return {
-        pack: null,
-        source: 'local',
-        fallbackReason: `Não foi possível ler o anexo pela IA (${reason}). Verifique a conexão ou tente novamente.`,
-      };
+    if (!reason) {
+      reason = err instanceof Error ? err.message : 'Falha de conexão com o servidor.';
     }
+  }
+
+  if (hasVisualOrPdfAttachments && !hasUsableText) {
     return {
-      pack: buildFallbackStudyPack(effectiveText, params.student.subject, mcCount),
+      pack: null,
       source: 'local',
-      fallbackReason: reason,
-      notice: notice || undefined,
+      fallbackReason: `Não foi possível ler o anexo pela IA (${reason}). Verifique a conexão ou tente novamente.`,
     };
   }
+
+  return {
+    pack: buildFallbackStudyPack(effectiveText, params.student.subject, mcCount),
+    source: 'local',
+    fallbackReason: reason,
+    notice: notice || undefined,
+  };
 }
 
 export async function runEssayGraderSkill(params: {
@@ -512,22 +537,38 @@ export async function runEssayGraderSkill(params: {
   const timeoutId = window.setTimeout(() => controller.abort(), 6500);
 
   try {
-    const response = await fetch('/api/gemini/grade-essay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        question: params.questionObj.question,
-        expectedAnswer: params.questionObj.expectedAnswer,
-        userAnswer: params.userAnswer,
-        student: params.student,
-        systemInstruction: params.systemInstruction,
-        model: params.model,
-      }),
-    });
+    const gradePayload = {
+      question: params.questionObj.question,
+      expectedAnswer: params.questionObj.expectedAnswer,
+      userAnswer: params.userAnswer,
+      student: params.student,
+      systemInstruction: params.systemInstruction,
+      model: params.model,
+    };
+    // Com chave salva neste aparelho, corrige direto no Gemini (GitHub
+    // Pages); sem chave, usa o servidor da aplicação (AI Studio).
+    const directApiKey = getStoredGeminiApiKey();
+    let ai: {
+      contentScore?: number;
+      typoIssues?: string[];
+      wrongTokens?: string[];
+      feedbackMessage?: string;
+    } | null = null;
+    if (directApiKey) {
+      ai = await gradeEssayDirect(directApiKey, gradePayload, controller.signal);
+    } else {
+      const response = await fetch('/api/gemini/grade-essay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(gradePayload),
+      });
+      if (response.ok) {
+        ai = await response.json();
+      }
+    }
 
-    if (response.ok) {
-      const ai = await response.json();
+    if (ai) {
       evalData = {
         baseScore: Number(Math.max(0, Math.min(1, ai.contentScore ?? 0.7)).toFixed(1)),
         typoIssues: Array.isArray(ai.typoIssues) ? ai.typoIssues.filter(Boolean) : [],
