@@ -3,6 +3,8 @@
 name = "paitutor-api"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
+# Mantém o endereço público workers.dev ligado a cada deploy.
+workers_dev = true
 
 [vars]
 # Endereços autorizados a chamar o backend (separados por vírgula).
