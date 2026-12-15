@@ -15,6 +15,12 @@ import {
   getStoredGeminiApiKey,
   setStoredGeminiApiKey,
 } from './agent/geminiDirect';
+import {
+  clearStoredAccessCode,
+  getStoredAccessCode,
+  isBackendConfigured,
+  setStoredAccessCode,
+} from './agent/backendConfig';
 import { AgentConfigPanel } from './components/AgentConfigPanel';
 import { FlashcardsStage } from './components/FlashcardsStage';
 import { HeaderBar } from './components/HeaderBar';
@@ -68,6 +74,9 @@ export default function App() {
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [directKeySaved, setDirectKeySaved] = useState<boolean>(
     () => getStoredGeminiApiKey().length > 0,
+  );
+  const [accessCodeSaved, setAccessCodeSaved] = useState<boolean>(
+    () => getStoredAccessCode().length > 0,
   );
   const [geminiModel, setGeminiModel] = useState<GeminiModelId>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.geminiModel);
@@ -151,6 +160,7 @@ export default function App() {
   const [status, setStatus] = useState<StatusFeedback>(() => ({
     message:
       getStoredGeminiApiKey().length === 0 &&
+      !isBackendConfigured() &&
       typeof window !== 'undefined' &&
       window.location.hostname.endsWith('github.io')
         ? 'Para os anexos funcionarem neste endereço, abra o Painel do Agente e salve sua chave Gemini (modo direto, só neste aparelho). Depois anexe o material e inicie a missão!'
@@ -869,6 +879,23 @@ export default function App() {
               tone: 'neutral',
             });
             pushTrace('quizGenerator', 'clearDirectKey', 2);
+          }}
+          backendConfigured={isBackendConfigured()}
+          accessCodeSaved={accessCodeSaved}
+          onSaveAccessCode={(code) => {
+            setStoredAccessCode(code);
+            setAccessCodeSaved(getStoredAccessCode().length > 0);
+            setStatus({
+              message: 'Código de acesso salvo neste aparelho. Já pode anexar o material e iniciar a missão!',
+              tone: 'success',
+            });
+            pushTrace('quizGenerator', 'saveAccessCode', 2);
+          }}
+          onClearAccessCode={() => {
+            clearStoredAccessCode();
+            setAccessCodeSaved(false);
+            setStatus({ message: 'Código de acesso removido deste aparelho.', tone: 'neutral' });
+            pushTrace('quizGenerator', 'clearAccessCode', 2);
           }}
           systemPrompt={systemPrompt}
           onChangeSystemPrompt={(val) => {
