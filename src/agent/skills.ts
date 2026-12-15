@@ -29,6 +29,7 @@ import {
   getStoredGeminiApiKey,
   gradeEssayDirect,
 } from './geminiDirect';
+import { backendHeaders, backendUrl, isBackendConfigured } from './backendConfig';
 
 export const DEFAULT_GEM_PROMPT = `Você é a Coruja Cori do PaiTutor, um tutor escolar alegre, paciente e incentivador para alunos do Ensino Fundamental (6 a 14 anos), especialmente Sarah, Érica, Elisa e Isaac.
 Regras obrigatórias:
@@ -452,14 +453,14 @@ export async function runQuizGeneratorSkill(params: {
     };
   }
 
-  // Dois caminhos até o Gemini:
-  // 1) Modo direto — chave salva neste aparelho (Painel do Agente). É o
-  //    caminho que funciona no GitHub Pages, onde não há servidor /api.
-  // 2) Servidor da aplicação (/api/gemini/study-pack) — caminho do AI Studio.
-  // Com chave salva, tenta o direto primeiro; se falhar, ainda tenta o
-  // servidor antes de desistir, e o erro mostrado é o do modo direto.
+  // Caminhos até o Gemini, nesta ordem:
+  // 1) Modo direto — chave salva neste aparelho (Painel do Agente).
+  // 2) Backend hospedado do PaiTutor (worker/), quando configurado em
+  //    backendConfig.ts — é o padrão para quem não tem chave própria.
+  // 3) Servidor da aplicação (/api/gemini/study-pack) — caminho do AI Studio.
+  // Tenta um por um; o erro mostrado é o do primeiro caminho tentado.
   const directApiKey = getStoredGeminiApiKey();
-  let directError = '';
+  let firstError = '';
 
   if (directApiKey) {
     try {
@@ -471,38 +472,52 @@ export async function runQuizGeneratorSkill(params: {
         notice: notice || undefined,
       };
     } catch (err) {
-      directError = err instanceof Error ? err.message : 'Falha ao falar direto com o Gemini.';
-      console.warn('Modo direto Gemini falhou, tentando o servidor:', err);
+      firstError = err instanceof Error ? err.message : 'Falha ao falar direto com o Gemini.';
+      console.warn('Modo direto Gemini falhou, tentando os próximos caminhos:', err);
     }
   }
 
-  let reason = directError;
-  try {
-    const response = await fetch('/api/gemini/study-pack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
+  const endpoints: Array<{ url: string; headers: Record<string, string> }> = [];
+  if (isBackendConfigured()) {
+    endpoints.push({
+      url: backendUrl('/api/gemini/study-pack'),
+      headers: { 'Content-Type': 'application/json', ...backendHeaders() },
     });
+  }
+  endpoints.push({
+    url: '/api/gemini/study-pack',
+    headers: { 'Content-Type': 'application/json' },
+  });
 
-    const data = await response.json().catch(() => ({}));
-    if (response.ok && data?.pack) {
-      return {
-        pack: data.pack as StudyPack,
-        source: 'gemini',
-        fallbackReason: '',
-        notice: notice || undefined,
-      };
-    }
-    if (!reason) {
-      reason =
-        data?.message ||
-        (response.status === 405 || response.status === 404
-          ? 'Este endereço não tem servidor do PaiTutor. Abra o Painel do Agente e salve sua chave Gemini para ativar o modo direto neste aparelho.'
-          : `Erro HTTP ${response.status}`);
-    }
-  } catch (err) {
-    if (!reason) {
-      reason = err instanceof Error ? err.message : 'Falha de conexão com o servidor.';
+  let reason = firstError;
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetch(endpoint.url, {
+        method: 'POST',
+        headers: endpoint.headers,
+        body,
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.pack) {
+        return {
+          pack: data.pack as StudyPack,
+          source: 'gemini',
+          fallbackReason: '',
+          notice: notice || undefined,
+        };
+      }
+      if (!reason) {
+        reason =
+          data?.message ||
+          (response.status === 405 || response.status === 404
+            ? 'Este endereço não tem servidor do PaiTutor. Abra o Painel do Agente e salve sua chave Gemini para ativar o modo direto neste aparelho.'
+            : `Erro HTTP ${response.status}`);
+      }
+    } catch (err) {
+      if (!reason) {
+        reason = err instanceof Error ? err.message : 'Falha de conexão com o servidor.';
+      }
     }
   }
 
@@ -545,8 +560,8 @@ export async function runEssayGraderSkill(params: {
       systemInstruction: params.systemInstruction,
       model: params.model,
     };
-    // Com chave salva neste aparelho, corrige direto no Gemini (GitHub
-    // Pages); sem chave, usa o servidor da aplicação (AI Studio).
+    // Ordem: chave salva neste aparelho (modo direto), backend hospedado
+    // quando configurado, e por fim o servidor da aplicação (AI Studio).
     const directApiKey = getStoredGeminiApiKey();
     let ai: {
       contentScore?: number;
@@ -557,9 +572,12 @@ export async function runEssayGraderSkill(params: {
     if (directApiKey) {
       ai = await gradeEssayDirect(directApiKey, gradePayload, controller.signal);
     } else {
-      const response = await fetch('/api/gemini/grade-essay', {
+      const url = isBackendConfigured()
+        ? backendUrl('/api/gemini/grade-essay')
+        : '/api/gemini/grade-essay';
+      const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...backendHeaders() },
         signal: controller.signal,
         body: JSON.stringify(gradePayload),
       });
