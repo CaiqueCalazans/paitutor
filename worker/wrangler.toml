@@ -1,0 +1,9 @@
+# Backend do PaiTutor no Cloudflare Workers (plano gratuito).
+# A chave Gemini NÃO fica aqui: ela é um segredo (wrangler secret put).
+name = "paitutor-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Endereços autorizados a chamar o backend (separados por vírgula).
+ALLOWED_ORIGINS = "https://caiquecalazans.github.io,http://localhost:3000,http://localhost:5173"
