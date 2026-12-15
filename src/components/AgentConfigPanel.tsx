@@ -1,4 +1,5 @@
-import { Bot, Cpu, Download, FileDown, FolderOpen, RotateCcw, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
+import { Bot, Cpu, Download, FileDown, FolderOpen, KeyRound, RotateCcw, Trash2, X } from 'lucide-react';
 import { REGISTERED_SKILLS } from '../agent/skills';
 import type { AgentTraceEntry, GeminiModelId, ReportFormat } from '../types';
 
@@ -8,6 +9,9 @@ interface AgentConfigPanelProps {
   geminiModel: GeminiModelId;
   onChangeModel: (model: GeminiModelId) => void;
   geminiConfigured: boolean | null;
+  directKeySaved: boolean;
+  onSaveDirectKey: (key: string) => void;
+  onClearDirectKey: () => void;
   systemPrompt: string;
   onChangeSystemPrompt: (value: string) => void;
   onResetSystemPrompt: () => void;
@@ -30,6 +34,9 @@ export function AgentConfigPanel({
   geminiModel,
   onChangeModel,
   geminiConfigured,
+  directKeySaved,
+  onSaveDirectKey,
+  onClearDirectKey,
   systemPrompt,
   onChangeSystemPrompt,
   onResetSystemPrompt,
@@ -45,6 +52,7 @@ export function AgentConfigPanel({
   trace,
   onClearTrace,
 }: AgentConfigPanelProps) {
+  const [keyDraft, setKeyDraft] = useState('');
   if (!isOpen) return null;
 
   return (
@@ -59,14 +67,16 @@ export function AgentConfigPanel({
             Painel do Agente PaiTutor e Exportação
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Modelo Gemini no servidor{' '}
+            Modelo Gemini{' '}
             <span aria-hidden="true">·</span>{' '}
-            <span className={geminiConfigured === false ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
-              {geminiConfigured === null
-                ? 'Verificando conexão...'
-                : geminiConfigured
-                  ? 'Serviço Gemini pronto'
-                  : 'Modo de contingência local ativo'}
+            <span className={!directKeySaved && geminiConfigured === false ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+              {directKeySaved
+                ? 'Modo direto ativo neste aparelho'
+                : geminiConfigured === null
+                  ? 'Verificando conexão...'
+                  : geminiConfigured
+                    ? 'Serviço Gemini pronto (servidor)'
+                    : 'Sem servidor aqui: salve sua chave Gemini abaixo'}
             </span>
           </p>
         </div>
@@ -95,7 +105,7 @@ export function AgentConfigPanel({
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
         <div className="md:col-span-5 space-y-2">
           <label htmlFor="geminiModelSelect" className="block text-xs font-bold text-slate-700">
-            Modelo Gemini no Servidor
+            Modelo Gemini
           </label>
           <select
             id="geminiModelSelect"
@@ -107,7 +117,9 @@ export function AgentConfigPanel({
             <option value="gemini-3.1-flash-lite">Gemini Flash Lite (Mais rápido)</option>
           </select>
           <p className="text-xs text-slate-500">
-            Todas as chamadas à IA são executadas com segurança pelo servidor da aplicação.
+            {directKeySaved
+              ? 'As chamadas à IA saem direto deste aparelho para o Gemini, com a sua chave.'
+              : 'Sem chave salva, as chamadas à IA são executadas pelo servidor da aplicação (AI Studio).'}
           </p>
         </div>
 
@@ -175,6 +187,63 @@ export function AgentConfigPanel({
             <span>Gerar e salvar automaticamente o arquivo RevisaQuiz ao finalizar a 10ª questão</span>
           </label>
         </div>
+      </div>
+
+      {/* Modo direto: chave Gemini salva só neste aparelho */}
+      <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4">
+        <label htmlFor="geminiDirectKey" className="block text-xs font-bold text-slate-700">
+          <span className="inline-flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
+            Modo direto — sua chave Gemini (para o GitHub Pages)
+          </span>
+        </label>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            id="geminiDirectKey"
+            type="password"
+            autoComplete="off"
+            value={keyDraft}
+            onChange={(e) => setKeyDraft(e.target.value)}
+            placeholder={directKeySaved ? 'Chave já salva neste aparelho — cole outra para trocar' : 'Cole sua chave Gemini (AIza...)'}
+            className="flex-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={!keyDraft.trim()}
+            onClick={() => {
+              onSaveDirectKey(keyDraft);
+              setKeyDraft('');
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Salvar chave neste aparelho
+          </button>
+          {directKeySaved && (
+            <button
+              type="button"
+              onClick={onClearDirectKey}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remover chave
+            </button>
+          )}
+        </div>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          A chave fica salva <strong>só no navegador deste aparelho</strong> — nunca no GitHub nem
+          em servidor. É ela que faz os anexos funcionarem no endereço do GitHub Pages, onde não
+          há servidor. Para segurança, restrinja a chave ao domínio{' '}
+          <span className="font-mono-data">caiquecalazans.github.io</span>. Ainda não tem chave?{' '}
+          <a
+            href="https://aistudio.google.com/apikey"
+            target="_blank"
+            rel="noreferrer"
+            className="font-semibold text-indigo-700 underline"
+          >
+            Criar chave no AI Studio
+          </a>
+          . Em cada aparelho novo, salve a chave uma vez.
+        </p>
       </div>
 
       {/* Instruções Pedagógicas */}
